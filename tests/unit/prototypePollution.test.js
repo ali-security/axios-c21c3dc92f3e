@@ -61,6 +61,7 @@ describe('Prototype Pollution Protection', () => {
     delete Object.prototype.get;
     delete Object.prototype.set;
     delete Object.prototype.headers;
+    delete Object.prototype.createConnection;
     delete Object.prototype.customNested;
   });
 
@@ -418,6 +419,34 @@ describe('Prototype Pollution Protection', () => {
         const res = await axios.get(`http://127.0.0.1:${port}/`);
         assert.strictEqual(res.data.ok, true);
         assert.strictEqual(hijackCalled, false);
+      } finally {
+        await new Promise((resolve) => server.close(resolve));
+      }
+    }, 10000);
+
+    it('should pass an own inert createConnection option to transports', async () => {
+      Object.prototype.createConnection = () => {
+        throw new Error('unexpected inherited createConnection');
+      };
+
+      const server = http.createServer((req, res) => res.end('ok'));
+      await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+
+      try {
+        const response = await axios.get(`http://127.0.0.1:${server.address().port}/`, {
+          transport: {
+            request(options, handleResponse) {
+              assert.strictEqual(
+                Object.prototype.hasOwnProperty.call(options, 'createConnection'),
+                true
+              );
+              assert.strictEqual(options.createConnection, undefined);
+              return http.request(options, handleResponse);
+            },
+          },
+        });
+
+        assert.strictEqual(response.data, 'ok');
       } finally {
         await new Promise((resolve) => server.close(resolve));
       }
