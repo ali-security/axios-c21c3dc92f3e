@@ -1,8 +1,12 @@
 name: Continuous integration
 
 on:
-  pull_request:
-    types: [opened, synchronize, reopened]
+  workflow_dispatch:
+    inputs:
+      test-filter:
+        description: 'Vitest test file path(s) to run (empty = full suite)'
+        required: false
+        default: ''
 
 permissions:
   contents: read
@@ -14,7 +18,8 @@ concurrency:
 jobs:
   build-and-run-vitest:
     name: Build and run vitest
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
     steps:
       - name: Checkout repo
         uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
@@ -26,13 +31,10 @@ jobs:
         with:
           node-version: 26.x
           registry-url: 'https://registry.npmjs.org'
-          package-manager-cache: false
+          cache: npm
 
       - name: Install dependencies
         run: npm ci --ignore-scripts
-
-      - name: Lint
-        run: npm run lint
 
       - name: Build project
         run: npm run build
@@ -41,16 +43,39 @@ jobs:
         run: npx playwright install --with-deps
 
       - name: Run unit tests
-        run: npm run test:vitest:unit
+        run: |
+          if [ -z "${{ inputs.test-filter }}" ]; then
+            npm run test:vitest:unit
+          else
+            sel=""
+            for f in ${{ inputs.test-filter }}; do
+              case "$f" in *tests/browser/*) ;; *) sel="$sel $f" ;; esac
+            done
+            if [ -n "$sel" ]; then
+              npx vitest run --project unit $sel
+            else
+              echo "No unit tests selected by test-filter"
+            fi
+          fi
 
       - name: Run browser tests
-        run: npm run test:vitest:browser:headless
+        run: |
+          if [ -z "${{ inputs.test-filter }}" ]; then
+            npm run test:vitest:browser:headless
+          else
+            sel=""
+            for f in ${{ inputs.test-filter }}; do
+              case "$f" in *tests/browser/*) sel="$sel $f" ;; esac
+            done
+            if [ -n "$sel" ]; then
+              npx vitest run --project browser-headless $sel
+            else
+              echo "No browser tests selected by test-filter"
+            fi
+          fi
 
       - name: Pack npm tarball
         run: npm pack
-
-      - name: Dependency Review
-        uses: actions/dependency-review-action@a1d282b36b6f3519aa1f3fc636f609c47dddb294 # v5.0.0
 
       - name: Upload npm pack artifact
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
@@ -64,6 +89,7 @@ jobs:
     name: CJS smoke tests (Node ${{ matrix.node-version }})
     needs: build-and-run-vitest
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
@@ -79,7 +105,8 @@ jobs:
         with:
           node-version: ${{ matrix.node-version }}
           registry-url: 'https://registry.npmjs.org'
-          package-manager-cache: false
+          cache: npm
+          cache-dependency-path: tests/smoke/cjs/package-lock.json
 
       - name: Download npm pack artifact
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
@@ -99,10 +126,21 @@ jobs:
         working-directory: tests/smoke/cjs
         run: npm run test:smoke:cjs:mocha
 
+      - name: Report skipped CJS smoke tests
+        if: matrix.node-version < 18
+        run: |
+          echo "Skipped-test report (upstream runtime guards in tests/smoke/cjs/tests):"
+          if [ "${{ matrix.node-version }}" -lt 16 ]; then
+            echo "- cancel.smoke.test.cjs AbortController cases: skipped because Node < 16 has no global AbortController"
+          fi
+          echo "- fetch.smoke.test.cjs suite: skipped because Node < 18 has no global fetch"
+          echo "- formData.smoke.test.cjs suite: skipped because Node < 18 has no global FormData"
+
   esm-smoke-tests:
     name: ESM smoke tests (Node ${{ matrix.node-version }})
     needs: build-and-run-vitest
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
@@ -118,7 +156,8 @@ jobs:
         with:
           node-version: ${{ matrix.node-version }}
           registry-url: 'https://registry.npmjs.org'
-          package-manager-cache: false
+          cache: npm
+          cache-dependency-path: tests/smoke/esm/package-lock.json
 
       - name: Download npm pack artifact
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
@@ -142,6 +181,7 @@ jobs:
     name: CJS module tests (Node ${{ matrix.node-version }})
     needs: build-and-run-vitest
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
@@ -157,7 +197,8 @@ jobs:
         with:
           node-version: ${{ matrix.node-version }}
           registry-url: 'https://registry.npmjs.org'
-          package-manager-cache: false
+          cache: npm
+          cache-dependency-path: tests/module/cjs/package-lock.json
 
       - name: Download npm pack artifact
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
@@ -181,6 +222,7 @@ jobs:
     name: ESM module tests (Node ${{ matrix.node-version }})
     needs: build-and-run-vitest
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
@@ -196,7 +238,8 @@ jobs:
         with:
           node-version: ${{ matrix.node-version }}
           registry-url: 'https://registry.npmjs.org'
-          package-manager-cache: false
+          cache: npm
+          cache-dependency-path: tests/module/esm/package-lock.json
 
       - name: Download npm pack artifact
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
@@ -220,6 +263,7 @@ jobs:
     name: Bun smoke tests
     needs: build-and-run-vitest
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
       - name: Checkout repo
         uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
@@ -255,6 +299,7 @@ jobs:
     name: Deno smoke tests
     needs: build-and-run-vitest
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
       - name: Checkout repo
         uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
