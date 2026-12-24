@@ -1,4 +1,4 @@
-import { describe, it, vi } from 'vitest';
+import { afterEach, describe, it, vi } from 'vitest';
 import assert from 'assert';
 import {
   startHTTPServer,
@@ -1708,3 +1708,93 @@ describe.runIf(typeof fetch === 'function')('supports fetch with nodejs', () => 
     });
   });
 });
+
+describe.runIf(typeof fetch === 'function')(
+  'fetch adapter env prototype pollution (GHSA-w7cm-vp9h-3qp4)',
+  () => {
+    afterEach(() => {
+      delete Object.prototype.fetch;
+      delete Object.prototype.Request;
+      delete Object.prototype.Response;
+    });
+
+    it('should ignore a fetch inherited from Object.prototype by the env object', () => {
+      Object.prototype.fetch = 'not a function';
+
+      assert.strictEqual(typeof getFetch({ env: {} }), 'function');
+    });
+
+    it('should ignore a fetch inherited from Object.prototype when config has no env', () => {
+      Object.prototype.fetch = 'not a function';
+
+      assert.strictEqual(typeof getFetch({}), 'function');
+    });
+
+    it('should ignore Request/Response inherited from Object.prototype by the env object', () => {
+      const defaultAdapter = getFetch();
+
+      Object.prototype.Request = function PollutedRequest() {};
+      Object.prototype.Response = function PollutedResponse() {};
+
+      assert.strictEqual(getFetch({ env: {} }), defaultAdapter);
+      assert.strictEqual(getFetch({}), defaultAdapter);
+    });
+
+    it('should still use an own env.fetch', async () => {
+      let called = false;
+      const customFetch = async (...args) => {
+        called = true;
+        return fetch(...args);
+      };
+
+      const server = await startHTTPServer((req, res) => res.end('ok'));
+
+      try {
+        const { data } = await fetchAxios.get(`http://localhost:${server.address().port}/`, {
+          env: { fetch: customFetch },
+        });
+        assert.strictEqual(data, 'ok');
+        assert.strictEqual(called, true);
+      } finally {
+        await stopHTTPServer(server);
+      }
+    });
+
+    it.runIf(typeof Response === 'function')(
+      'selects fetch implementations only from own environment entries',
+      async () => {
+        let inheritedCalls = 0;
+        let ownCalls = 0;
+        const env = { Request: null, Response: null };
+        Object.defineProperty(Object.prototype, 'fetch', {
+          configurable: true,
+          writable: true,
+          value: function () {
+            inheritedCalls++;
+            return Promise.resolve(new Response('inherited'));
+          },
+        });
+        try {
+          const adapter = getFetch({ env });
+          const response = await axios.get('data:text/plain,ok', { adapter });
+          assert.strictEqual(response.data, 'ok');
+          assert.strictEqual(inheritedCalls, 0);
+          const ownResponse = await axios.get('data:text/plain,unused', {
+            adapter: 'fetch',
+            env: {
+              fetch: function () {
+                ownCalls++;
+                return Promise.resolve(new Response('own'));
+              },
+            },
+          });
+          assert.strictEqual(ownResponse.data, 'own');
+          assert.strictEqual(ownCalls, 1);
+        } finally {
+          delete Object.prototype.fetch;
+        }
+        assert.strictEqual(getFetch({ env }), getFetch({ env }));
+      }
+    );
+  }
+);
