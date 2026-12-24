@@ -488,6 +488,34 @@ describe.runIf(typeof fetch === 'function')('supports fetch with nodejs', () => 
     });
   });
 
+  it('should expose an unfollowed redirect response in Node when maxRedirects is zero', async () => {
+    let finalRequests = 0;
+    const server = await startHTTPServer((req, res) => {
+      if (req.url === '/start') {
+        res.writeHead(302, { Location: '/final' });
+        res.end();
+        return;
+      }
+
+      finalRequests++;
+      res.end('followed');
+    });
+
+    try {
+      const response = await fetchAxios.get(`http://localhost:${server.address().port}/start`, {
+        maxRedirects: 0,
+        validateStatus: () => true,
+      });
+
+      // Node exposes manual redirect responses; browsers return an opaque
+      // redirect whose status and headers cannot be inspected.
+      assert.strictEqual(response.status, 302);
+      assert.strictEqual(finalRequests, 0);
+    } finally {
+      await stopHTTPServer(server);
+    }
+  });
+
   describe('responses', () => {
     it('should support text response type', async () => {
       const originalData = 'my data';
